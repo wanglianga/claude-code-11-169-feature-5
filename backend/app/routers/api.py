@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from .. import db, domain, scenarios
+from .. import collab, db, domain, scenarios
 from ..auth import Actor, current_actor, login
 
 router = APIRouter(prefix="/api")
@@ -16,6 +16,14 @@ def biz_error(e: domain.BusinessError):
     from fastapi.responses import JSONResponse
     return JSONResponse(status_code=e.status_code,
                         content={"detail": e.message, "code": e.code, "extra": e.extra})
+
+
+def _deny_supplier(actor: Actor) -> None:
+    """供应商只有 /api/collab 限域入口；通用商家/顾客端点一律不开放，避免列表接口泄露全量数据。"""
+    if actor.role == "supplier":
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403,
+                            detail="供应商账号仅能在「供应商协同」限域入口工作，无权访问该通用端点（看不到其他单据/地址/付款信息）")
 
 
 # ---------------------------------------------------------------- 请求模型
@@ -131,11 +139,14 @@ def demo_accounts():
     return {"password": "demo123", "accounts": [
         {"username": "lin", "role": "customer", "name": "林晓", "desc": "主顾客：有已交付订单（含超期/未知交付日期样例）"},
         {"username": "he", "role": "customer", "name": "何雨", "desc": "第二位顾客"},
-        {"username": "cs01", "role": "cs", "name": "陈静", "desc": "客服：核资格、批准换货（形成预留）、要求补证"},
+        {"username": "cs01", "role": "cs", "name": "陈静", "desc": "客服：核资格、批准换货（形成预留）、要求补证、供应商协同发起/接回"},
         {"username": "wh01", "role": "warehouse", "name": "王仓", "desc": "仓管：到场登记、逐件验收（原经办）"},
         {"username": "wh02", "role": "warehouse", "name": "李复核", "desc": "仓检争议非原经办复核"},
         {"username": "fin01", "role": "finance", "name": "钱进", "desc": "财务：退款发起/按号查询/调整付款"},
         {"username": "dp01", "role": "dispatch", "name": "赵发", "desc": "补发岗：替换件真实出库发货"},
+        {"username": "sup01", "role": "supplier", "name": "声达声学·周工", "desc": "本地模拟供应商：耳机厂家，限域回答产品事实（多店隔离）"},
+        {"username": "sup02", "role": "supplier", "name": "键界原厂·吴工", "desc": "本地模拟供应商：键盘厂家技术支持"},
+        {"username": "sup03", "role": "supplier", "name": "外厂·郑工", "desc": "无本店授权账号：用于演示试取其他单被 403 拦截"},
         {"username": "admin", "role": "admin", "name": "管理员", "desc": "演练管理：补货、调整审批、重置数据"},
     ]}
 
@@ -168,6 +179,8 @@ def protocol_meta():
 
 @router.get("/catalog/skus")
 def catalog_skus(actor: Actor | None = Depends(current_actor)):
+    if actor and actor.role == "supplier":
+        _deny_supplier(actor)
     return domain.inventory_list()
 
 
@@ -183,6 +196,7 @@ def shop_order(body: PurchaseIn, actor: Actor = Depends(current_actor)):
 
 @router.get("/orders")
 def list_orders(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     if actor.role == "customer":
         return domain.list_orders(actor.id)
     return domain.list_orders()
@@ -190,6 +204,7 @@ def list_orders(actor: Actor = Depends(current_actor)):
 
 @router.get("/orders/{order_id}")
 def get_order(order_id: str, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     orders = domain.list_orders()
     o = next((x for x in orders if x["id"] == order_id), None)
     if o is None:
@@ -214,6 +229,7 @@ def create_rma(body: ApplyIn, actor: Actor = Depends(current_actor)):
 
 @router.get("/rmas")
 def list_rmas(status: str | None = Query(default=None), actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     with db.txn() as conn:
         if actor.role == "customer":
             rows = conn.execute("SELECT * FROM rmas WHERE customer_id=? ORDER BY created_at DESC", (actor.id,)).fetchall()
@@ -231,6 +247,7 @@ def list_rmas(status: str | None = Query(default=None), actor: Actor = Depends(c
 
 @router.get("/rmas/{rma_id}")
 def get_rma(rma_id: str, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     try:
         d = domain.rma_detail(rma_id)
     except domain.BusinessError as e:
@@ -345,6 +362,7 @@ def sim_shipment_deliver(shipment_id: str, actor: Actor = Depends(current_actor)
 
 @router.get("/finance/refunds")
 def finance_refunds(status: str | None = None, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     actor.require("finance", "cs")
     return domain.list_refunds(status)
 
@@ -371,6 +389,7 @@ def finance_refund_query(refund_id: str, actor: Actor = Depends(current_actor)):
 
 @router.get("/adjustments")
 def list_adjustments(status: str | None = None, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return domain.list_adjustments(status)
 
 
@@ -424,11 +443,13 @@ def ship_replacement(rma_id: str, body: ShipReplacementIn, actor: Actor = Depend
 
 @router.get("/ops/inventory")
 def ops_inventory(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return domain.inventory_list()
 
 
 @router.get("/ops/ledger")
 def ops_ledger(sku_key: str | None = None, limit: int = 200, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return domain.ledger_list(sku_key, limit)
 
 
@@ -443,17 +464,20 @@ def ops_restock(body: RestockIn, actor: Actor = Depends(current_actor)):
 
 @router.get("/ops/waitlist")
 def ops_waitlist(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     with db.txn() as conn:
         return db.rows_to_dicts(conn.execute("SELECT * FROM waitlist ORDER BY created_at").fetchall())
 
 
 @router.get("/ops/reconcile")
 def ops_reconcile(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return domain.reconcile()
 
 
 @router.get("/workbench")
 def workbench(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return domain.workbench()
 
 
@@ -464,16 +488,353 @@ def admin_reset(actor: Actor = Depends(current_actor)):
     return {"ok": True, "message": "演示数据已重置为初始种子"}
 
 
+# ================================================================ 供应商协同（限域授权）
+
+class GrantIn(BaseModel):
+    rma_id: str
+    supplier_user_id: str
+    mode: str = Field(pattern="^(RELAY|DIRECT)$")
+    rma_item_ids: list[str]
+    allowed_fields: list[str]
+    scope_summary: str
+    handback_user_id: str
+
+
+class ConsentIn(BaseModel):
+    agree: bool
+
+
+class RevokeIn(BaseModel):
+    reason: str
+    handback_user_id: str | None = None
+
+
+class QuestionIn(BaseModel):
+    grant_id: str
+    rma_item_id: str
+    title: str
+    detail: str
+
+
+class SupplierAnswerIn(BaseModel):
+    kind: str = Field(pattern="^(FACT|SUGGEST)$")
+    content: str
+    suggested_refund_fen: int | None = Field(default=None, ge=0)
+    to_customer: bool | None = None
+    recheck_ack: bool = False
+
+
+class SupplierProofIn(BaseModel):
+    content: str
+
+
+class AttachmentIn(BaseModel):
+    filename: str
+    content_type: str | None = None
+    size_bytes: int = Field(default=0, ge=0)
+    note: str | None = None
+    rma_item_id: str | None = None
+
+
+class CustomerMaterialIn(BaseModel):
+    content: str = ""
+    attachments: list[AttachmentIn] | None = None
+
+
+class CustomerFollowupIn(BaseModel):
+    content: str
+
+
+class RelayNoteIn(BaseModel):
+    content: str
+
+
+class MerchantReplyIn(BaseModel):
+    content: str
+    close: bool = False
+
+
+class MerchantDecisionIn(BaseModel):
+    final_decision: str = Field(pattern="^(ACCEPT|PARTIAL|REJECT)$")
+    reason: str
+    final_refund_fen: int | None = Field(default=None, ge=0)
+    merchant_rule_fen: int | None = Field(default=None, ge=0)
+
+
+class CloseQuestionIn(BaseModel):
+    note: str
+
+
+class LinkIn(BaseModel):
+    linked_question_id: str
+
+
+@router.get("/collab/field-catalog")
+def collab_field_catalog(actor: Actor = Depends(current_actor)):
+    return {"fields": collab.FIELD_CATALOG, "hard_blocked": sorted(collab.HARD_BLOCKED_FIELDS),
+            "default_fields": collab.DEFAULT_FIELDS,
+            "modes": {"RELAY": "商家唯一窗口中转：转交→供应商答→商家复核后正式回复（最早 3 小时）",
+                      "DIRECT": "限域服务会话：供应商标明身份直接对客补问/答产品事实（最早 1 小时看到产品回复，不等于已退款）"},
+            "sla_hours": {"RELAY": collab.SLA_RELAY_HOURS, "DIRECT": collab.SLA_DIRECT_HOURS}}
+
+
+@router.get("/collab/suppliers")
+def collab_suppliers(actor: Actor = Depends(current_actor)):
+    actor.require("cs", "admin")
+    return collab.list_suppliers()
+
+
+@router.post("/collab/grants")
+def collab_create_grant(body: GrantIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.create_grant(rma_id=body.rma_id, supplier_user_id=body.supplier_user_id, mode=body.mode,
+                                   rma_item_ids=body.rma_item_ids, allowed_fields=body.allowed_fields,
+                                   created_by=actor.id, scope_summary=body.scope_summary,
+                                   handback_user_id=body.handback_user_id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.get("/collab/grants")
+def collab_list_grants(actor: Actor = Depends(current_actor)):
+    return collab.list_grants(actor)
+
+
+@router.get("/collab/grants/{grant_id}")
+def collab_grant_detail(grant_id: str, actor: Actor = Depends(current_actor)):
+    try:
+        d = collab.grant_detail(grant_id)
+        if actor.role == "supplier" and d["supplier_user_id"] != actor.id:
+            from fastapi import HTTPException
+            raise HTTPException(403, "无权查看非本账号授权单")
+        if actor.role == "customer":
+            rma = domain.rma_detail(d["rma_id"])
+            if rma["customer_id"] != actor.id:
+                from fastapi import HTTPException
+                raise HTTPException(403, "只能查看本人售后单的协同授权")
+        return d
+    except domain.BusinessError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/grants/{grant_id}/consent")
+def collab_consent(grant_id: str, body: ConsentIn, actor: Actor = Depends(current_actor)):
+    actor.require("customer")
+    try:
+        return collab.consent_grant(grant_id, actor.id, body.agree)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/grants/{grant_id}/revoke")
+def collab_revoke(grant_id: str, body: RevokeIn, actor: Actor = Depends(current_actor)):
+    # 顾客与商家客服均可撤权；供应商不能自己撤
+    actor.require("customer", "cs")
+    try:
+        return collab.revoke_grant(grant_id, actor.id, body.reason, body.handback_user_id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.get("/collab/grants/{grant_id}/export")
+def collab_export(grant_id: str, actor: Actor = Depends(current_actor)):
+    try:
+        return collab.export_grant_bundle(grant_id=grant_id, actor=actor)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions")
+def collab_create_question(body: QuestionIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.create_question(grant_id=body.grant_id, rma_item_id=body.rma_item_id,
+                                      title=body.title, detail=body.detail, created_by=actor.id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/forward")
+def collab_forward(question_id: str, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.forward_question(question_id=question_id, actor_id=actor.id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.get("/collab/questions/{question_id}")
+def collab_question(question_id: str, actor: Actor = Depends(current_actor)):
+    try:
+        d = collab.question_detail(question_id)
+        if actor.role == "supplier" and d["grant"]["supplier_user_id"] != actor.id:
+            from fastapi import HTTPException
+            raise HTTPException(403, "该问题未授权给当前供应商账号")
+        if actor.role == "customer":
+            rma = domain.rma_detail(d["rma_id"])
+            if rma["customer_id"] != actor.id:
+                from fastapi import HTTPException
+                raise HTTPException(403, "只能查看本人售后单")
+        return d
+    except domain.BusinessError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/supplier-answer")
+def collab_supplier_answer(question_id: str, body: SupplierAnswerIn, actor: Actor = Depends(current_actor)):
+    actor.require("supplier")
+    try:
+        return collab.supplier_answer(question_id=question_id, supplier_id=actor.id, kind=body.kind,
+                                      content=body.content, suggested_refund_fen=body.suggested_refund_fen,
+                                      to_customer=body.to_customer, recheck_ack=body.recheck_ack)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/supplier-request-proof")
+def collab_supplier_proof(question_id: str, body: SupplierProofIn, actor: Actor = Depends(current_actor)):
+    actor.require("supplier")
+    try:
+        return collab.supplier_request_proof(question_id=question_id, supplier_id=actor.id, content=body.content)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/customer-material")
+def collab_customer_material(question_id: str, body: CustomerMaterialIn, actor: Actor = Depends(current_actor)):
+    actor.require("customer")
+    try:
+        return collab.customer_submit_material(question_id=question_id, customer_id=actor.id,
+                                               content=body.content,
+                                               attachments=[a.model_dump() for a in body.attachments] if body.attachments else None)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/customer-followup")
+def collab_customer_followup(question_id: str, body: CustomerFollowupIn, actor: Actor = Depends(current_actor)):
+    actor.require("customer")
+    try:
+        return collab.customer_followup(question_id=question_id, customer_id=actor.id, content=body.content)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/relay-note")
+def collab_relay_note(question_id: str, body: RelayNoteIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.merchant_relay_note(question_id=question_id, actor_id=actor.id, content=body.content)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/merchant-reply")
+def collab_merchant_reply(question_id: str, body: MerchantReplyIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.merchant_reply_customer(question_id=question_id, actor_id=actor.id,
+                                              content=body.content, close=body.close)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/merchant-decision")
+def collab_merchant_decision(question_id: str, body: MerchantDecisionIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.merchant_decision(question_id=question_id, actor_id=actor.id,
+                                        final_decision=body.final_decision, reason=body.reason,
+                                        final_refund_fen=body.final_refund_fen,
+                                        merchant_rule_fen=body.merchant_rule_fen)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/close")
+def collab_close(question_id: str, body: CloseQuestionIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.close_question(question_id=question_id, actor_id=actor.id, note=body.note)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.post("/collab/questions/{question_id}/link")
+def collab_link(question_id: str, body: LinkIn, actor: Actor = Depends(current_actor)):
+    actor.require("cs")
+    try:
+        return collab.link_duplicate_questions(question_id=question_id,
+                                               linked_question_id=body.linked_question_id, actor_id=actor.id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+@router.get("/collab/attachments/{attachment_id}")
+def collab_attachment(attachment_id: str, actor: Actor = Depends(current_actor)):
+    try:
+        return collab.get_attachment_meta(attachment_id=attachment_id, actor=actor)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+# ---- 供应商限域入口 ----
+
+@router.get("/collab/supplier/grants")
+def collab_supplier_grants(actor: Actor = Depends(current_actor)):
+    actor.require("supplier")
+    return collab.supplier_list_grants(actor.id)
+
+
+@router.get("/collab/supplier/questions")
+def collab_supplier_questions(actor: Actor = Depends(current_actor)):
+    actor.require("supplier")
+    return collab.supplier_list_questions(actor.id)
+
+
+@router.get("/collab/supplier/rmas/{rma_id}")
+def collab_supplier_rma(rma_id: str, actor: Actor = Depends(current_actor)):
+    actor.require("supplier")
+    try:
+        return collab.supplier_rma_view(rma_id=rma_id, supplier_id=actor.id)
+    except collab.CollabError as e:
+        return biz_error(e)
+
+
+# ---- 商家工作台 / 计时与披露统计 / 审计 ----
+
+@router.get("/collab/merchant/workbench")
+def collab_merchant_wb(actor: Actor = Depends(current_actor)):
+    actor.require("cs", "admin")
+    return collab.merchant_workbench()
+
+
+@router.get("/collab/metrics")
+def collab_metrics(actor: Actor = Depends(current_actor)):
+    actor.require("cs", "admin")
+    return collab.collab_metrics()
+
+
+@router.get("/collab/access-logs")
+def collab_access_logs(actor: Actor = Depends(current_actor)):
+    actor.require("cs", "admin")
+    return collab.access_logs()
+
+
 # ---------------------------------------------------------------- 演练中心
 
 @router.get("/drill/scenarios")
 def drill_scenarios(actor: Actor | None = Depends(current_actor)):
+    if actor and actor.role == "supplier":
+        _deny_supplier(actor)
     return [{"key": k, "title": scenarios.META[k][0], "description": scenarios.META[k][1]}
             for k in scenarios.SCENARIO_KEYS]
 
 
 @router.post("/drill/run/{key}")
 def drill_run(key: str, actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     if key not in scenarios.RUNNERS:
         from fastapi import HTTPException
         raise HTTPException(404, f"未知剧本: {key}")
@@ -482,14 +843,18 @@ def drill_run(key: str, actor: Actor = Depends(current_actor)):
 
 @router.post("/drill/run-all")
 def drill_run_all(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return {"summaries": scenarios.run_all()}
 
 
 @router.get("/drill/runs")
 def drill_runs(actor: Actor = Depends(current_actor)):
+    _deny_supplier(actor)
     return scenarios.list_runs()
 
 
 @router.get("/drill/whatif/protocol-b")
 def drill_whatif_b(actor: Actor | None = Depends(current_actor)):
+    if actor and actor.role == "supplier":
+        _deny_supplier(actor)
     return scenarios.protocol_b_whatif()

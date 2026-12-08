@@ -37,7 +37,9 @@ export default function Drill() {
       const r = await api.runAll()
       setAllSummary(r.summaries)
       const failed = r.summaries.filter((s: any) => !s.ok)
-      toast(failed.length ? 'error' : 'success', failed.length ? `全部运行完成，${failed.length} 个剧本失败` : '全部 10 个剧本、66+ 项断言通过')
+      const totalChecks = r.summaries.reduce((n: number, s: any) => n + (s.checks_total || 0), 0)
+      toast(failed.length ? 'error' : 'success',
+        failed.length ? `全部运行完成，${failed.length} 个剧本失败` : `全部 ${r.summaries.length} 个剧本、${totalChecks} 项断言通过`)
     } catch (e: any) { toast('error', e.message) } finally { setRunning('') }
   }
 

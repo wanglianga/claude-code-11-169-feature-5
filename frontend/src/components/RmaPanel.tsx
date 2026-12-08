@@ -83,6 +83,11 @@ export default function RmaPanel({ rmaId, onChanged }: { rmaId: string; onChange
           </div>
           <div className="tiny">创建 {fmtTime(rma.created_at)}</div>
         </div>
+        {(role === 'cs' || role === 'admin' || isOwner) && (
+          <div className="mt-12">
+            <button className="mini-link" onClick={() => nav('/collab')}>→ 供应商协同授权/问题（按单按件按字段限域）</button>
+          </div>
+        )}
         <dl className="kv mt-12">
           <dt>关联订单</dt><dd><a onClick={() => nav('/shop')}>{rma.order_id}</a>（原付款人：{rma.payer_user_id}）</dd>
           <dt>顾客</dt><dd>{rma.customer?.name || rma.customer_id} · {rma.customer_id}</dd>

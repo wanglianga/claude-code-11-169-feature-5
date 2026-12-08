@@ -12,6 +12,8 @@ import Finance from './pages/Finance'
 import Dispatch from './pages/Dispatch'
 import Drill from './pages/Drill'
 import Pending from './pages/Pending'
+import CollabEntry from './pages/CollabEntry'
+import CollabGrantDetail from './pages/CollabGrantDetail'
 
 const NAV = [
   { to: '/shop', label: '商城/订单', roles: ['customer', 'admin'] },
@@ -22,8 +24,9 @@ const NAV = [
   { to: '/warehouse', label: '仓检差异', roles: ['warehouse', 'admin'] },
   { to: '/finance', label: '财务退款', roles: ['finance', 'cs', 'admin'] },
   { to: '/dispatch', label: '库存补发', roles: ['dispatch', 'warehouse', 'admin'] },
+  { to: '/collab', label: '供应商协同', roles: ['customer', 'cs', 'admin', 'supplier'] },
   { to: '/pending', label: '未完事项', roles: 'all' as const },
-  { to: '/drill', label: '演练中心', roles: 'all' as const },
+  { to: '/drill', label: '演练中心', roles: ['customer', 'cs', 'warehouse', 'finance', 'dispatch', 'admin'] },
 ]
 
 function Shell() {
@@ -49,7 +52,7 @@ function Shell() {
         <div className="top-user">
           <div className="who">
             {user.name}
-            <small>{user.role === 'customer' ? '顾客' : { cs: '客服', warehouse: '仓管', finance: '财务', dispatch: '补发岗', admin: '管理员' }[user.role] || user.role} · {user.username}</small>
+            <small>{user.role === 'customer' ? '顾客' : { cs: '客服', warehouse: '仓管', finance: '财务', dispatch: '补发岗', admin: '管理员', supplier: '供应商（限域）' }[user.role] || user.role} · {user.username}</small>
           </div>
           <div className="avatar">{user.name.slice(0, 1)}</div>
           <button className="btn-logout" onClick={() => { logout(); nav('/login') }}>退出</button>
@@ -66,6 +69,8 @@ function Shell() {
           <Route path="/warehouse" element={<Warehouse />} />
           <Route path="/finance" element={<Finance />} />
           <Route path="/dispatch" element={<Dispatch />} />
+          <Route path="/collab" element={<CollabEntry />} />
+          <Route path="/collab/grant/:id" element={<CollabGrantDetail />} />
           <Route path="/pending" element={<Pending />} />
           <Route path="/drill" element={<Drill />} />
           <Route path="*" element={<Navigate to={homePathForRole(user.role)} replace />} />

@@ -9,7 +9,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from . import db, domain
+from . import collab_scenarios, db, domain
 
 # 剧本固定日历锚点见 domain.scn_ts（2026-12-01 起）
 
@@ -24,6 +24,11 @@ SCENARIO_KEYS = [
     "miscount-stock",
     "post-exchange-adjust",
     "stockout-choice",
+    # 供应商协同（见 collab_scenarios.py）
+    "collab-four-questions",
+    "collab-scope-guard",
+    "collab-revoke-handback",
+    "collab-conflict-recheck",
 ]
 
 
@@ -54,7 +59,10 @@ def purge_tag(tag: str) -> None:
     with db.txn() as conn:
         for table in ["rma_events", "rma_items", "review_cases", "shipments", "reservations",
                       "refunds", "money_ledger", "waitlist", "adjustments", "stock_ledger",
-                      "order_units", "order_lines", "orders", "rmas", "products"]:
+                      "order_units", "order_lines", "orders", "rmas", "products",
+                      "collab_access_logs", "collab_attachments", "collab_messages",
+                      "collab_supplier_actions", "collab_decisions", "collab_questions",
+                      "collab_grants"]:
             col = "run_id"
             try:
                 conn.execute(f"DELETE FROM {table} WHERE {col}=?", (tag,))
@@ -794,6 +802,7 @@ RUNNERS: dict[str, Callable[[], dict[str, Any]]] = {
     "miscount-stock": scenario_miscount,
     "post-exchange-adjust": scenario_post_exchange_adjust,
     "stockout-choice": scenario_stockout_choice,
+    **collab_scenarios.RUNNERS,
 }
 
 META = {
@@ -807,6 +816,7 @@ META = {
     "miscount-stock": ("退件误计销售库存", "错误调整拦截 + 获批再上架"),
     "post-exchange-adjust": ("换货后又请求退钱", "直接退款被拒，获准调整付款"),
     "stockout-choice": ("缺货：等补货或改退款", "顾客明确选择的两条路径"),
+    **collab_scenarios.META,
 }
 
 

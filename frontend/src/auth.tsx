@@ -55,6 +55,7 @@ export function homePathForRole(role: string): string {
     case 'warehouse': return '/warehouse'
     case 'finance': return '/finance'
     case 'dispatch': return '/dispatch'
+    case 'supplier': return '/collab'
     case 'admin': return '/drill'
     default: return '/shop'
   }

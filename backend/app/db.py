@@ -308,6 +308,131 @@ CREATE TABLE IF NOT EXISTS drill_runs (
     summary TEXT
 );
 
+-- ============================================================ 供应商协同（限域授权）
+-- 供应商为本地模拟账号（users.role='supplier'），不对接真实客服/邮件。
+-- 一个供应商可服务多家店：users.id 即供应商标识，授权按 (rma, unit, field) 精确限定，跨店严格隔离。
+
+CREATE TABLE IF NOT EXISTS collab_grants (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    rma_id TEXT NOT NULL,
+    supplier_user_id TEXT NOT NULL,
+    mode TEXT NOT NULL,                          -- RELAY 商家唯一窗口中转 | DIRECT 限域服务会话直答
+    rma_item_ids TEXT NOT NULL,                  -- JSON 数组：授权生效的具体 rma_item（具体件级）
+    allowed_fields TEXT NOT NULL,                -- JSON 数组：授权可见字段白名单
+    status TEXT NOT NULL,                        -- PENDING_CONSENT|ACTIVE|REVOKED|EXPIRED
+    customer_consent TEXT NOT NULL DEFAULT 'PENDING', -- PENDING|AGREED|DECLINED
+    consented_at TEXT,
+    created_by TEXT NOT NULL,                    -- 发起授权的商家客服
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    revoke_actor_id TEXT,
+    revoke_reason TEXT,
+    handback_user_id TEXT,                       -- 撤权/终止后的商家接收人
+    handback_at TEXT,
+    handback_note TEXT,
+    scope_summary TEXT                           -- 授权范围文字说明（对顾客明示）
+);
+
+-- 商家从基础售后单发起的「明确问题」；每题独立工作、可并行
+CREATE TABLE IF NOT EXISTS collab_questions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    grant_id TEXT NOT NULL,
+    rma_id TEXT NOT NULL,
+    rma_item_id TEXT NOT NULL,                   -- 问题绑定的具体件
+    supplier_user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    status TEXT NOT NULL,                        -- OPEN|SUPPLIER_ANSWERED|NEED_MORE_PROOF|CUSTOMER_ANSWERED|MERCHANT_REPLIED|CLOSED
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    forwarded_at TEXT,                           -- 商家转交供应商时间（中转模式计时起点）
+    answered_at TEXT,                            -- 供应商答复时间
+    merchant_replied_at TEXT,                    -- 商家复核后正式回复顾客时间（中转模式计时终点）
+    closed_at TEXT,
+    close_actor_id TEXT,
+    merchant_decision_id TEXT,                   -- 承诺冲突时关联的商家决定
+    linked_question_id TEXT,                     -- 顾客重复提同一问题时的关联（不并资料）
+    recheck_required INTEGER NOT NULL DEFAULT 0  -- 照片换成另一件 → 须复核原判断
+);
+
+-- 限域会话消息（DIRECT 模式供应商可直接对顾客；RELAY 模式仅商家↔供应商内部备注）
+CREATE TABLE IF NOT EXISTS collab_messages (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    question_id TEXT NOT NULL,
+    rma_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    sender_role TEXT NOT NULL,                   -- customer|cs|supplier
+    direction TEXT NOT NULL,                     -- INTERNAL 仅商家与供应商 | TO_CUSTOMER 对顾客 | FROM_CUSTOMER 顾客来件
+    content TEXT NOT NULL,
+    visible_to_customer INTEGER NOT NULL DEFAULT 0,
+    identity_disclosed TEXT,                     -- DIRECT 对客消息标明的供应商身份与权限说明
+    created_at TEXT NOT NULL,
+    read_by_merchant INTEGER NOT NULL DEFAULT 0
+);
+
+-- 附件（本地模拟：只存元数据与文字描述，不接真实对象存储/邮箱）
+CREATE TABLE IF NOT EXISTS collab_attachments (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    question_id TEXT NOT NULL,
+    rma_id TEXT NOT NULL,
+    rma_item_id TEXT,                            -- 附件所指具体件；换件拍照时与原 item 不同 → 触发复核
+    uploader_id TEXT NOT NULL,
+    uploader_role TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content_type TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    thumb_status TEXT NOT NULL DEFAULT 'GRANT_SCOPED', -- GRANT_SCOPED 仅授权范围内可看缩略图 | HIDDEN 超范围不返回
+    created_at TEXT NOT NULL
+);
+
+-- 供应商处理建议（仅产品事实/建议处理/请求补证；退款承诺不生效）
+CREATE TABLE IF NOT EXISTS collab_supplier_actions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    question_id TEXT NOT NULL,
+    rma_id TEXT NOT NULL,
+    supplier_user_id TEXT NOT NULL,
+    kind TEXT NOT NULL,                          -- FACT 产品事实 | SUGGEST 建议处理 | REQUEST_PROOF 请求补证
+    content TEXT NOT NULL,
+    suggested_refund_fen INTEGER,                -- 建议金额（如 100 元=10000 分），不构成退款承诺
+    created_at TEXT NOT NULL
+);
+
+-- 商家对供应商建议的正式决定（并列来源与理由；供应商无权触发支付）
+CREATE TABLE IF NOT EXISTS collab_decisions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    question_id TEXT NOT NULL,
+    rma_id TEXT NOT NULL,
+    supplier_action_id TEXT,
+    supplier_suggested_fen INTEGER,
+    merchant_rule_fen INTEGER,                   -- 商家规则认可金额（如 50 元=5000 分）
+    final_decision TEXT NOT NULL,                -- ACCEPT 采纳建议 | PARTIAL 按商家规则 | REJECT 不采纳
+    final_refund_fen INTEGER,
+    reason TEXT NOT NULL,
+    decided_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    explained_to_customer_at TEXT
+);
+
+-- 限域访问审计：供应商每次读取/尝试越权都留痕，用于演示试取其他单与范围控制
+CREATE TABLE IF NOT EXISTS collab_access_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,                   -- rma|question|attachment|export|refund
+    target_id TEXT,
+    granted INTEGER NOT NULL,                    -- 1 放行 0 拒绝
+    reason TEXT,
+    run_id TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_rma_items_rma ON rma_items(rma_id);
 CREATE INDEX IF NOT EXISTS idx_rma_items_unit ON rma_items(unit_id);
 CREATE INDEX IF NOT EXISTS idx_events_rma ON rma_events(rma_id);
@@ -315,6 +440,12 @@ CREATE INDEX IF NOT EXISTS idx_ledger_sku ON stock_ledger(sku_key);
 CREATE INDEX IF NOT EXISTS idx_waitlist_sku ON waitlist(sku_key, status);
 CREATE INDEX IF NOT EXISTS idx_reservations_rma ON reservations(rma_id);
 CREATE INDEX IF NOT EXISTS idx_refunds_rma ON refunds(rma_id);
+CREATE INDEX IF NOT EXISTS idx_grants_rma ON collab_grants(rma_id);
+CREATE INDEX IF NOT EXISTS idx_grants_supplier ON collab_grants(supplier_user_id);
+CREATE INDEX IF NOT EXISTS idx_questions_grant ON collab_questions(grant_id);
+CREATE INDEX IF NOT EXISTS idx_messages_question ON collab_messages(question_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_question ON collab_attachments(question_id);
+CREATE INDEX IF NOT EXISTS idx_access_actor ON collab_access_logs(actor_id);
 """
 
 
@@ -380,11 +511,14 @@ def seed(c: sqlite3.Connection) -> None:
     users = [
         ("u_lin", "lin", pw, "林晓", "customer", "主顾客 / 原付款人"),
         ("u_he", "he", pw, "何雨", "customer", "第二位顾客"),
-        ("u_chen", "cs01", pw, "陈静", "cs", "客服：核资格与约定"),
+        ("u_chen", "cs01", pw, "陈静", "cs", "客服：核资格与约定、供应商协同发起/接回"),
         ("u_wang", "wh01", pw, "王仓", "warehouse", "仓管：逐件验收（原经办）"),
         ("u_li", "wh02", pw, "李复核", "warehouse", "仓检争议复核（非原经办）"),
         ("u_qian", "fin01", pw, "钱进", "finance", "财务：退款"),
         ("u_zhao", "dp01", pw, "赵发", "dispatch", "补发岗：真实发货"),
+        ("u_sup_acme", "sup01", pw, "声达声学·周工", "supplier", "本地模拟供应商账号：SoundPro X1 耳机厂家技术支持（服务本店与另一家店，授权按单隔离）"),
+        ("u_sup_keytech", "sup02", pw, "键界原厂·吴工", "supplier", "本地模拟供应商账号：K87 键盘厂家技术支持"),
+        ("u_sup_other", "sup03", pw, "外厂·郑工", "supplier", "本地模拟供应商账号：无本店任何授权，用于演示越权访问被拒"),
         ("u_admin", "admin", pw, "管理员", "admin", "演练管理 / 重置"),
     ]
     c.executemany("INSERT INTO users(id,username,password_hash,name,role,note) VALUES(?,?,?,?,?,?)", users)

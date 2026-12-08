@@ -6,7 +6,7 @@ export interface UserInfo {
   id: string
   username: string
   name: string
-  role: 'customer' | 'cs' | 'warehouse' | 'finance' | 'dispatch' | 'admin'
+  role: 'customer' | 'cs' | 'warehouse' | 'finance' | 'dispatch' | 'admin' | 'supplier'
   note?: string
 }
 
@@ -116,6 +116,40 @@ export const api = {
   runAll: () => api.post<any>('/drill/run-all'),
   drillRuns: () => api.get<any[]>('/drill/runs'),
   whatifB: () => api.get<any>('/drill/whatif/protocol-b'),
+
+  // ---- 供应商协同（限域授权） ----
+  collabFieldCatalog: () => api.get<any>('/collab/field-catalog'),
+  collabSuppliers: () => api.get<any[]>('/collab/suppliers'),
+  collabGrants: () => api.get<any[]>('/collab/grants'),
+  collabGrant: (id: string) => api.get<any>(`/collab/grants/${id}`),
+  createGrant: (body: any) => api.post('/collab/grants', body),
+  consentGrant: (id: string, agree: boolean) => api.post(`/collab/grants/${id}/consent`, { agree }),
+  revokeGrant: (id: string, reason: string, handback_user_id?: string) =>
+    api.post(`/collab/grants/${id}/revoke`, { reason, handback_user_id }),
+  exportGrant: (id: string) => api.get<any>(`/collab/grants/${id}/export`),
+  createQuestion: (body: any) => api.post('/collab/questions', body),
+  collabQuestion: (id: string) => api.get<any>(`/collab/questions/${id}`),
+  forwardQuestion: (id: string) => api.post(`/collab/questions/${id}/forward`),
+  supplierAnswer: (id: string, body: any) => api.post(`/collab/questions/${id}/supplier-answer`, body),
+  supplierRequestProof: (id: string, content: string) =>
+    api.post(`/collab/questions/${id}/supplier-request-proof`, { content }),
+  customerMaterial: (id: string, body: any) => api.post(`/collab/questions/${id}/customer-material`, body),
+  customerFollowup: (id: string, content: string) =>
+    api.post(`/collab/questions/${id}/customer-followup`, { content }),
+  relayNote: (id: string, content: string) => api.post(`/collab/questions/${id}/relay-note`, { content }),
+  merchantReply: (id: string, content: string, close: boolean) =>
+    api.post(`/collab/questions/${id}/merchant-reply`, { content, close }),
+  merchantDecision: (id: string, body: any) => api.post(`/collab/questions/${id}/merchant-decision`, body),
+  closeQuestion: (id: string, note: string) => api.post(`/collab/questions/${id}/close`, { note }),
+  linkQuestions: (id: string, linked_question_id: string) =>
+    api.post(`/collab/questions/${id}/link`, { linked_question_id }),
+  collabAttachment: (id: string) => api.get<any>(`/collab/attachments/${id}`),
+  supplierGrants: () => api.get<any[]>('/collab/supplier/grants'),
+  supplierQuestions: () => api.get<any[]>('/collab/supplier/questions'),
+  supplierRmaView: (rmaId: string) => api.get<any>(`/collab/supplier/rmas/${rmaId}`),
+  collabWorkbench: () => api.get<any>('/collab/merchant/workbench'),
+  collabMetrics: () => api.get<any>('/collab/metrics'),
+  collabAccessLogs: () => api.get<any[]>('/collab/access-logs'),
 }
 
 // ------------------------------------------------------------ 格式化
@@ -182,4 +216,37 @@ export const ACTION_LABEL: Record<string, string> = {
   REFUND_PAID_VIA_QUERY: '按退款号查询确认', REFUND_PAY_FAILED: '退款失败',
   REPLACEMENT_SHIP: '替换件真实发货', REPLACEMENT_DELIVERED: '替换件妥投', RMA_COMPLETED: '售后办结',
   CUSTOMER_REQUEST_REFUND: '顾客请求退款', ADJUSTMENT_REVIEW: '调整审批', ADJUSTMENT_REFUND_PAID: '调整退款付款',
+  COLLAB_GRANT_REQUESTED: '发起供应商授权', COLLAB_CONSENT_AGREED: '顾客同意授权', COLLAB_CONSENT_DECLINED: '顾客拒绝授权',
+  COLLAB_GRANT_REVOKED: '撤权/终止协同', COLLAB_QUESTION_HANDBACK: '未决问题接回商家',
+  COLLAB_QUESTION_OPENED: '商家发起明确问题', COLLAB_QUESTION_FORWARDED: '商家转交供应商',
+  COLLAB_SUPPLIER_ANSWER: '供应商产品答复', COLLAB_SUPPLIER_REQUEST_PROOF: '供应商请求补证',
+  COLLAB_CUSTOMER_MATERIAL: '顾客提交现象/附件', COLLAB_CUSTOMER_FOLLOWUP: '顾客不认可继续补证',
+  COLLAB_RECHECK_FLAGGED: '照片换件·须复核', COLLAB_MERCHANT_RELAY: '商家转述',
+  COLLAB_MERCHANT_REPLY: '商家正式回复顾客', COLLAB_MERCHANT_DECISION: '商家冲突决定',
+  COLLAB_QUESTION_CLOSED: '问题关闭', COLLAB_DUPLICATE_LINKED: '重复问题关联',
+}
+
+export const GRANT_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
+  PENDING_CONSENT: { label: '待顾客同意', tone: 'amber' },
+  ACTIVE: { label: '授权生效中', tone: 'green' },
+  REVOKED: { label: '已撤权/终止（冻结）', tone: 'red' },
+  EXPIRED: { label: '顾客拒绝/已失效', tone: 'gray' },
+}
+
+export const COLLAB_MODE_LABEL: Record<string, string> = {
+  RELAY: '商家窗口中转（转交→供应商答→商家复核，最早3小时）',
+  DIRECT: '限域直答会话（供应商标身份直答，最早1小时看到产品回复）',
+}
+
+export const QUESTION_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
+  OPEN: { label: '待处理', tone: 'blue' },
+  SUPPLIER_ANSWERED: { label: '供应商已答·待商家复核', tone: 'violet' },
+  NEED_MORE_PROOF: { label: '等待顾客补证', tone: 'amber' },
+  CUSTOMER_ANSWERED: { label: '顾客已补充/不认可', tone: 'cyan' },
+  MERCHANT_REPLIED: { label: '商家已回复（未关闭）', tone: 'green' },
+  CLOSED: { label: '已关闭', tone: 'gray' },
+}
+
+export const SUPPLIER_ACTION_KIND_LABEL: Record<string, string> = {
+  FACT: '产品事实', SUGGEST: '处理建议（不构成退款承诺）', REQUEST_PROOF: '请求补证',
 }

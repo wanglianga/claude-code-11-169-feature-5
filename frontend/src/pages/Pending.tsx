@@ -16,6 +16,22 @@ export default function Pending() {
   }, [])
 
   if (loading) return <Loading />
+  if (user?.role === 'supplier') {
+    return (
+      <>
+        <div className="page-head">
+          <h1>供应商未完事项</h1>
+          <p>供应商账号仅在「供应商协同」限域入口工作；商家内部队列、退款、库存、对账等信息对你不可见。</p>
+        </div>
+        <Card className="mb-0">
+          <div className="row">
+            <Button variant="primary" onClick={() => nav('/collab')}>前往供应商限域工作台</Button>
+            <span className="tiny">仅显示授权给你的售后单/具体件/字段；撤权后视图冻结，未决问题交回商家。</span>
+          </div>
+        </Card>
+      </>
+    )
+  }
   const c = wb?.counts || {}
   const cards = [
     { label: '客服待核资格', n: c.cs, to: '/cs', tone: 'blue' },
